@@ -1,0 +1,10 @@
+# A path selects, a pattern binds, and a template constructs.
+(type Point ^props {^x Int ^y Int})
+
+(fn main []
+  (let event {^position (Point ^x 3 ^y 4)})
+  (let marker
+    (match event/position
+      when (Point ^x x ^y y) `(marker ^left %x ^top %y)
+      else nil))
+  (println marker))

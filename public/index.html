@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Gene Observatory</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="importmap">{"imports":{"d3":"/vendor/d3.js","three":"/vendor/three.js"}}</script>
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#workbench">Skip to workbench</a>
+  <header class="appbar">
+    <div class="brand"><svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="7" fill="currentColor" fill-opacity=".13" stroke="currentColor" stroke-opacity=".32"/><path d="M8 9h6m-3-3v6m3 5h6m-3-3v6M10 10l8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span>Gene <strong>Observatory</strong></span></div>
+    <div class="appbar-meta"><span class="appbar-label">SOURCE EXPLORER</span><span id="connection" class="connection" data-status="connecting"><i aria-hidden="true"></i><span id="connection-label">Connecting</span></span><button id="reconnect" class="button small" type="button" hidden>Reconnect</button></div>
+  </header>
+  <main id="workbench" class="workbench" tabindex="-1">
+    <div id="notice" class="notice" role="status" hidden><span id="notice-text"></span><button id="reload-target" class="button small" type="button" hidden>Reload disk version</button><button id="dismiss-notice" class="icon-button" type="button" aria-label="Dismiss notification">×</button></div>
+    <section class="workspace-heading" aria-label="Workspace">
+      <div class="workspace-title"><p class="eyebrow">WORKBENCH <span aria-hidden="true">/</span> <span id="mode-kicker">BROWSE</span></p><h1 id="target-title">Document explorer</h1><p id="target-caption">Open a shared document to explore its source and structure.</p></div>
+      <div class="workspace-actions"><label class="target-control"><span class="sr-only">Shared document</span><select id="target-picker" disabled><option value="">Choose a document…</option></select></label><button id="runtime-toggle" class="button" type="button" aria-controls="runtime-panel" aria-expanded="false" hidden><span aria-hidden="true">◈</span> Runtime</button></div>
+    </section>
+    <section class="navigation" aria-label="Document navigation">
+      <nav id="breadcrumb" class="breadcrumbs" aria-label="Structural path"><span class="muted path-placeholder">No document open</span></nav>
+      <div class="navigation-actions"><button id="copy-path" class="button small" type="button" disabled>Copy path</button><button id="pin-path" class="button small" type="button" aria-pressed="false" disabled><span aria-hidden="true">◇</span> Pin</button><button id="reset-view" class="icon-button" type="button" title="Reset this target’s view" aria-label="Reset this target’s view" disabled>↺</button></div>
+    </section>
+    <div class="desk" id="desk">
+      <div class="document-panes" id="document-panes">
+        <section class="panel source-panel" aria-labelledby="source-title">
+          <div class="panel-heading"><div class="panel-title"><span class="panel-icon" aria-hidden="true">‹/›</span><h2 id="source-title">Source</h2><span id="source-state" class="badge">NO DOCUMENT</span></div><div class="panel-actions"><button id="edit-source" class="button small" type="button" hidden>Edit</button><button id="undo" class="button small" type="button" hidden>Undo</button><button id="diff" class="button small" type="button" hidden>Review</button><button id="save" class="button primary small" type="button" hidden>Save</button></div></div>
+          <div id="diagnostic" class="diagnostic" role="status" hidden></div>
+          <div id="source-empty" class="empty"><span class="empty-icon" aria-hidden="true">‹/›</span><strong>Nothing open yet</strong><p>Choose a document to see its Gene source.</p></div>
+          <div id="source-body" class="source-body" hidden>
+            <div id="source-scroll" class="source-scroll" tabindex="0" aria-label="Gene source code"><div id="source-gutter" class="source-gutter" aria-hidden="true"></div><pre id="source-code" class="source-code"></pre></div>
+            <textarea id="source-input" class="source-input" aria-label="Edit Gene source" autocomplete="off" autocapitalize="off" spellcheck="false" wrap="off" hidden></textarea>
+          </div>
+          <div class="panel-foot"><span id="source-footer">Gene reader source</span><span id="source-position">—</span></div>
+        </section>
+        <div id="pane-divider" class="pane-divider" role="separator" aria-label="Resize source and structure panes" aria-controls="document-panes" aria-orientation="vertical" aria-valuemin="28" aria-valuemax="72" aria-valuenow="48" tabindex="0"></div>
+        <section class="panel structure-panel" aria-labelledby="structure-title">
+          <div class="panel-heading"><div class="panel-title"><span class="panel-icon" aria-hidden="true">⌘</span><h2 id="structure-title">Structure</h2><span id="tree-state" class="badge" hidden>STALE</span></div><div class="segmented" role="group" aria-label="Structure renderer"><button id="renderer-2d" type="button" aria-pressed="true" disabled>2D</button><button id="renderer-3d" type="button" aria-pressed="false" disabled>3D</button></div></div>
+          <div class="graph-tools"><label class="search-control"><span aria-hidden="true">⌕</span><span class="sr-only">Filter structure</span><input id="search" type="search" placeholder="Filter labels, paths, or values…" disabled></label><button id="collapse-tree" class="icon-button" type="button" aria-label="Collapse to selection" title="Collapse to selection" disabled>⊟</button></div>
+          <div id="graph" class="graph">
+            <div id="graph-empty" class="empty"><span class="empty-icon" aria-hidden="true">⌘</span><strong id="graph-empty-title">No structure to display</strong><p id="graph-empty-text">The parsed tree will appear here.</p></div>
+            <svg id="tree-svg" aria-label="Interactive structure tree" aria-describedby="graph-help" hidden><g id="tree-viewport"></g></svg>
+            <div id="scene-3d" class="scene-3d" hidden></div>
+            <div id="search-results" class="search-results" aria-label="Matching nodes" hidden></div>
+            <div id="graph-controls" class="graph-controls" role="group" aria-label="Graph zoom" hidden><button id="zoom-out" class="icon-button" type="button" aria-label="Zoom out">−</button><output id="zoom-value">100%</output><button id="zoom-in" class="icon-button" type="button" aria-label="Zoom in">+</button><button id="zoom-reset" class="icon-button" type="button" aria-label="Center graph" title="Center graph">⊙</button></div>
+          </div>
+          <p id="graph-help" class="sr-only">Use Tab to focus nodes and expand buttons. Select with Enter or Space. Use the zoom buttons or drag to pan.</p>
+          <div class="panel-foot"><span id="graph-footer">No tree loaded</span><span id="graph-guide">Drag to pan · Scroll to zoom</span></div>
+        </section>
+      </div>
+      <aside class="sidebar" aria-label="Selection details">
+        <section class="panel inspector-panel" aria-labelledby="inspector-title">
+          <div class="panel-heading"><div class="panel-title"><span class="panel-icon" aria-hidden="true">◎</span><h2 id="inspector-title">Inspector</h2></div><span id="selection-badge" class="badge selection" hidden>SELECTED</span></div>
+          <div id="inspector-empty" class="side-empty">Select a node or a source span to inspect it.</div>
+          <div id="inspection" class="inspection" hidden>
+            <div id="selected-label" class="selected-label"></div><p id="selected-kind" class="selected-kind"></p>
+            <div class="field"><span id="selected-path-label" class="field-label">PATH</span><code id="selected-path" class="value-box"></code></div>
+            <div class="field"><span class="field-label">SOURCE SPELLING</span><pre id="selected-value" class="value-box"></pre></div>
+            <div class="field"><span class="field-label">SOURCE SPAN</span><span id="selected-span" class="muted"></span></div>
+            <div class="inspection-actions"><button id="replace-node" class="button small" type="button" hidden>Replace node</button><button id="move-up" class="button small" type="button" hidden>Move earlier</button><button id="move-down" class="button small" type="button" hidden>Move later</button><button id="breakpoint" class="button small" type="button" hidden>Set breakpoint</button></div>
+          </div>
+        </section>
+        <section class="panel pins-panel" aria-labelledby="pins-title"><div class="panel-heading"><div class="panel-title"><span class="panel-icon" aria-hidden="true">◇</span><h2 id="pins-title">Pinned paths</h2></div><span id="pin-count" class="badge">0</span></div><div id="pins" class="pins"><p class="side-empty">Pin a path to return to it later.</p></div></section>
+      </aside>
+    </div>
+    <section id="runtime-panel" class="panel runtime-panel" aria-labelledby="runtime-title" hidden>
+      <div class="panel-heading"><div class="panel-title"><span class="panel-icon" aria-hidden="true">◈</span><h2 id="runtime-title">Runtime</h2><span id="runtime-status" class="badge">NOT ATTACHED</span></div><div class="panel-actions"><button id="launch" type="button" class="button primary small">Launch saved program</button><button id="attach" type="button" class="button small">Attach…</button><button id="detach" type="button" class="button small" hidden>Detach</button></div></div>
+      <div id="runtime-banner" class="runtime-banner" aria-live="polite">Launch a saved program or attach to an opted-in process. Opening a document does not run it.</div>
+      <div id="runtime-session" hidden>
+        <div class="runtime-controls" aria-label="Process controls"><button id="pause" type="button" class="button small">Pause run</button><button id="continue" type="button" class="button primary small">Continue</button><button id="stepIn" type="button" class="button small">Step into</button><button id="stepOver" type="button" class="button small">Step over</button><button id="stepOut" type="button" class="button small">Step out</button><form id="delay-form" class="delay-form"><label for="delay">Delay / expression</label><span><input id="delay" type="number" min="0" step="1" value="0" required><span class="muted">ms</span></span><button id="delay-apply" type="submit" class="button small">Apply</button></form></div>
+        <div id="timeline" class="timeline"><div class="timeline-title"><div class="panel-title"><h3>Session timeline</h3><span id="timeline-mode" class="badge selection">LIVE</span></div><span id="timeline-info" class="muted"></span></div><label class="sr-only" for="history-slider">Recorded expression cursor</label><input id="history-slider" type="range" min="0" max="0" value="0" disabled><div class="timeline-actions"><button id="history-prev" type="button" class="button small" disabled>Previous</button><button id="history-play" type="button" class="button small" disabled>Play history</button><button id="history-next" type="button" class="button small" disabled>Next</button><button id="go-live" type="button" class="button small" disabled>Go live</button></div></div>
+        <div class="runtime-inspection"><section aria-labelledby="stack-title"><h3 id="stack-title">Call stack</h3><div id="frames"></div></section><section aria-labelledby="locals-title"><h3 id="locals-title">Frame locals</h3><div id="locals"></div></section><section aria-labelledby="observation-title"><h3 id="observation-title">Observation</h3><div id="observation"></div></section></div>
+      </div>
+    </section>
+  </main>
+  <dialog id="path-dialog" aria-labelledby="path-dialog-title"><form id="path-form"><div class="dialog-heading"><h2 id="path-dialog-title">Navigate segment</h2><button class="icon-button" type="button" data-close="path-dialog" aria-label="Close path navigation">×</button></div><p id="path-description">Choose a neighbor or type a key. The document will not change.</p><label for="path-input">Path segment</label><input id="path-input" autocomplete="off" aria-describedby="path-error"><p id="path-error" class="inline-error" aria-live="polite" hidden></p><div id="path-choices" class="path-choices"></div><div class="dialog-actions"><button class="button" type="button" data-close="path-dialog">Cancel</button><button class="button primary" type="submit">Navigate</button></div></form></dialog>
+  <dialog id="replace-dialog" aria-labelledby="replace-title"><form id="replace-form"><div class="dialog-heading"><h2 id="replace-title">Replace node</h2><button class="icon-button" type="button" data-close="replace-dialog" aria-label="Close replacement">×</button></div><p id="replace-context"></p><label for="replace-input">Gene source replacement</label><textarea id="replace-input" rows="5" spellcheck="false"></textarea><p id="replace-error" class="inline-error" role="status" hidden></p><div class="dialog-actions"><button class="button" type="button" data-close="replace-dialog">Cancel</button><button id="replace-apply" class="button primary" type="submit">Apply to draft</button></div></form></dialog>
+  <dialog id="diff-dialog" class="wide-dialog" aria-labelledby="diff-title"><div class="dialog-heading"><h2 id="diff-title">Review source changes</h2><button class="icon-button" type="button" data-close="diff-dialog" aria-label="Close diff">×</button></div><p id="diff-caption"></p><div id="diff-lines" class="diff-lines" tabindex="0" aria-label="Source diff"></div><div class="dialog-actions"><button class="button" type="button" data-close="diff-dialog">Back</button><button id="diff-save" class="button primary" type="button">Save revision</button></div></dialog>
+  <dialog id="attach-dialog" aria-labelledby="attach-title"><div class="dialog-heading"><h2 id="attach-title">Attach to a process</h2><button class="icon-button" type="button" data-close="attach-dialog" aria-label="Close process picker">×</button></div><p>Only processes that opted into debugging are listed. Attaching does not restart them.</p><div id="run-picker" class="path-choices" aria-live="polite"></div><div class="dialog-actions"><button id="refresh-runs" class="button" type="button">Refresh list</button><button class="button" type="button" data-close="attach-dialog">Close</button></div></dialog>
+  <dialog id="discard-dialog" aria-labelledby="discard-title"><div class="dialog-heading"><h2 id="discard-title">Discard unsaved changes?</h2><button class="icon-button" type="button" data-close="discard-dialog" aria-label="Keep editing">×</button></div><p>The changes in your draft have not been saved.</p><div class="dialog-actions"><button class="button" type="button" data-close="discard-dialog">Keep editing</button><button id="discard-confirm" class="button danger" type="button">Discard changes</button></div></dialog>
+  <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
+</body>
+</html>

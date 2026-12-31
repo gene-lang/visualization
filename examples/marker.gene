@@ -1,0 +1,4 @@
+# A Gene node as data, not a call.
+(marker ^left 3 ^top 4
+  (label ^name "Point A")
+  (style ^color "coral" ^visible true))
