@@ -29,7 +29,7 @@ function isBalanced(source) {
 export class Runtime {
   constructor(hooks) {
     this.hooks = hooks; this.events = []; this.breakpoints = new Map(); this.early = []; this.cursor = null; this.frame = 0; this.playTimer = null;
-    this.replEntries = []; this.replHistory = []; this.replHistoryIndex = -1; this.replDraft = ''; this.evalPending = false;
+    this.replByFrame = new Map(); this.lastReplFrame = -1; this.replHistory = []; this.replHistoryIndex = -1; this.replDraft = ''; this.evalPending = false;
     $('runtime-toggle').onclick = () => this.setVisible($('runtime-panel').hidden);
     $('launch').onclick = () => {
       const doc = hooks.context().launchDocument;
@@ -50,7 +50,7 @@ export class Runtime {
     $('history-play').onclick = () => this.play();
     $('go-live').onclick = () => { this.stopPlayback(); this.cursor = null; this.frame = 0; this.changed(true); };
     $('repl-form').onsubmit = e => { e.preventDefault(); void this.submitRepl(); };
-    $('repl-clear').onclick = () => { this.replEntries = []; this.renderReplLog(); };
+    $('repl-clear').onclick = () => { this.replByFrame.delete(this.activeFrameInfo().index); this.renderReplLog(); };
     $('repl-reset').onclick = () => { void this.resetRepl(); };
     $('repl-cancel').onclick = () => { void this.cancelRepl(); };
     $('repl-input').onkeydown = e => this.onReplKeydown(e);
@@ -88,7 +88,7 @@ export class Runtime {
       if (run?.runId == null) throw new Error('The host did not return a runtime session.');
       this.run = run; this.status = /stopp|paus/i.test(run.status) ? 'paused' : 'running';
       this.seq = -Infinity; this.phase = null; this.truncated = false; this.frame = 0; this.displayed = null; $('delay').value = '0';
-      this.replEntries = []; this.replHistoryIndex = -1; this.evalPending = false; $('repl-input').value = ''; this.renderReplLog();
+      this.replByFrame.clear(); this.lastReplFrame = -1; this.replHistoryIndex = -1; this.evalPending = false; $('repl-input').value = ''; this.renderReplLog();
       if ($('attach-dialog').open) $('attach-dialog').close();
       this.hooks.start(run);
       const early = this.early; this.early = [];
@@ -115,7 +115,7 @@ export class Runtime {
       if (Number.isFinite(event.seq)) this.seq = event.seq;
       if (event.kind === 'running') {
         this.status = 'running'; if (this.phase?.command !== 'pause' && this.phase?.command !== 'detach') this.phase = null;
-        this.displayed = null; changed = urgent = true;
+        this.displayed = null; this.frame = 0; this.replByFrame.clear(); this.lastReplFrame = -1; changed = urgent = true;
       }
       if (!captured.has(event.kind)) continue;
       if (this.events.at(-1)?.seq === event.seq && this.events.at(-1)?.kind === event.kind && Number.isFinite(event.seq)) continue;
@@ -167,9 +167,14 @@ export class Runtime {
     const index = clamp(this.frame, 0, Math.max(0, frames.length - 1));
     return { index, frame: frames[index] || null, count: frames.length };
   }
-  pushReplEntry(entry) {
-    this.replEntries.push(entry);
-    if (this.replEntries.length > REPL_ENTRIES_MAX) this.replEntries.shift();
+  replEntriesFor(frameIndex = this.activeFrameInfo().index) {
+    return this.replByFrame.get(frameIndex) || [];
+  }
+  pushReplEntry(entry, frameIndex = this.activeFrameInfo().index) {
+    let list = this.replByFrame.get(frameIndex);
+    if (!list) { list = []; this.replByFrame.set(frameIndex, list); }
+    list.push(entry);
+    if (list.length > REPL_ENTRIES_MAX) list.shift();
     this.renderReplLog();
   }
   onReplKeydown(e) {
@@ -229,11 +234,11 @@ export class Runtime {
       if (this.replHistory.length > REPL_HISTORY_MAX) this.replHistory.shift();
     }
     this.replHistoryIndex = -1; this.replDraft = '';
-    if (code === ':clear') { input.value = ''; this.replEntries = []; this.renderReplLog(); return; }
+    if (code === ':clear') { input.value = ''; this.replByFrame.delete(this.activeFrameInfo().index); this.renderReplLog(); return; }
     if (code === ':reset') { input.value = ''; await this.resetRepl(); return; }
     if (code === ':help') {
       input.value = '';
-      this.pushReplEntry({ kind: 'note', text: 'Enter evaluates balanced Gene forms in a child env of the selected paused frame (Shift+Enter for newline, Cmd/Ctrl+Enter to force run, ↑/↓ history). Results bind to _ and _1, _2, …. Writes to paused var locals, module vars, and mutable data are live. Commands: :locals, :reset, :clear, :help.' });
+      this.pushReplEntry({ kind: 'note', text: 'Enter evaluates balanced Gene forms in a child env of the selected paused frame (Shift+Enter for newline, Cmd/Ctrl+Enter to force run, ↑/↓ history). Each stack frame level has its own REPL session that resets on step/continue. Results bind to _ and _1, _2, …. Writes to paused var locals, module vars, and mutable data are live. Commands: :locals, :reset, :clear, :help.' });
       return;
     }
     if (code === ':locals') {
@@ -261,10 +266,10 @@ export class Runtime {
         this.displayed.frames = result.frames;
         this.lastFrames = undefined;
       }
-      this.pushReplEntry({ kind: 'eval', code, frameLabel, result });
+      this.pushReplEntry({ kind: 'eval', code, frameLabel, result }, index);
     } catch (error) {
       if (this.run !== run) return;
-      this.pushReplEntry({ kind: 'eval', code, frameLabel, result: { ok: false, errorKind: 'Error', error: error.message, stdout: '' } });
+      this.pushReplEntry({ kind: 'eval', code, frameLabel, result: { ok: false, errorKind: 'Error', error: error.message, stdout: '' } }, index);
     } finally {
       if (this.run === run) {
         this.evalPending = false;
@@ -276,15 +281,16 @@ export class Runtime {
   async resetRepl() {
     const run = this.run;
     if (!run?.canEval || this.evalPending || !this.hooks.context().connected) return;
+    const { index, frame } = this.activeFrameInfo();
     this.evalPending = true; this.render();
     try {
-      const result = await this.hooks.request('debug.evalReset');
+      const result = await this.hooks.request('debug.evalReset', { frame: index });
       if (this.run !== run) return;
       if (Array.isArray(result?.frames) && this.displayed && !this.cursor) {
         this.displayed.frames = result.frames;
         this.lastFrames = undefined;
       }
-      this.pushReplEntry({ kind: 'note', text: 'REPL child environment and result history (_, _1, …) reset.' });
+      this.pushReplEntry({ kind: 'note', text: `Reset REPL child environment and result history for frame #${index + 1} ${frame?.name || 'frame'}.` }, index);
     } catch (error) {
       if (this.run === run) this.hooks.notice(error.message, 'error');
     } finally {
@@ -300,7 +306,7 @@ export class Runtime {
     this.stopPlayback();
     if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
     this.run = null; this.starting = null; this.controlPending = null; this.evalPending = false; this.phase = null; this.events = []; this.early = []; this.displayed = null; this.cursor = null;
-    this.frame = 0; this.breakpoints.clear(); this.replEntries = []; this.renderReplLog(); this.message = message;
+    this.frame = 0; this.breakpoints.clear(); this.replByFrame.clear(); this.lastReplFrame = -1; this.renderReplLog(); this.message = message;
     this.lastEvent = this.lastFrames = this.lastFrame = undefined;
     if (active) this.hooks.end(message);
     this.changed();
@@ -333,11 +339,14 @@ export class Runtime {
   renderReplLog() {
     const log = $('repl-log');
     if (!log) return;
-    if (!this.replEntries.length) {
-      log.replaceChildren(el('p', 'Pause the program to evaluate Gene expressions in the active frame. Definitions stay in a child REPL env; writes to paused var locals, module vars, and mutable data are live.', 'repl-empty'));
+    const { index, frame } = this.activeFrameInfo();
+    this.lastReplFrame = index;
+    const entries = this.replEntriesFor(index);
+    if (!entries.length) {
+      log.replaceChildren(el('p', `Frame #${index + 1} ${frame?.name || 'frame'} console. Definitions stay in this frame's child REPL env and reset on step/continue; writes to paused var locals, module vars, and mutable data are live.`, 'repl-empty'));
       return;
     }
-    const nodes = this.replEntries.map(entry => {
+    const nodes = entries.map(entry => {
       const box = el('div', null, 'repl-entry');
       if (entry.kind === 'note') {
         box.append(el('pre', entry.text, 'repl-note'));
@@ -353,7 +362,8 @@ export class Runtime {
         const out = el('pre', null, 'repl-result');
         if (r.resultVar) out.append(el('span', `${r.resultVar} =`, 'repl-result-var'));
         if (r.typeName) out.append(el('span', `(${r.typeName})`, 'repl-result-type'));
-        out.append(document.createTextNode(`${r.repr ?? ''}${r.truncated ? ' … [truncated]' : ''}`));
+        const suffix = r.fallback ? ' [preview fallback]' : r.truncated ? ' … [truncated]' : '';
+        out.append(document.createTextNode(`${r.repr ?? ''}${suffix}`));
         const copy = button('Copy', async () => {
           try { await navigator.clipboard.writeText(r.repr ?? ''); this.hooks.notice('Result copied to clipboard.'); }
           catch { this.hooks.notice('Could not copy automatically.', 'error'); }
@@ -425,7 +435,7 @@ export class Runtime {
     disable('repl-run', !canEval);
     disable('repl-reset', !this.hooks.context().connected || this.evalPending);
     show('repl-cancel', this.evalPending);
-    if (!$('repl-log').childElementCount) this.renderReplLog();
+    if (this.lastReplFrame !== index || !$('repl-log').childElementCount) this.renderReplLog();
   }
   renderFrames(event, history) {
     const frames = Array.isArray(event?.frames) ? event.frames : [];

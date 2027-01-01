@@ -179,20 +179,25 @@ test('pseudo-REPL evaluates in child env of paused frame, writes live vars and m
   assert.equal(r4.ok, false);
   assert.equal(r4.errorKind, 'CompileError');
 
-  // Shadowing local in REPL child env does not touch frame register; reset restores visibility
-  const r5 = await c.send('debug.eval', { code: '(let n 999) n', frame: 0 });
+  // Shadowing local in REPL child env does not touch frame register; per-frame reset restores visibility
+  const r5 = await c.send('debug.eval', { code: '(let n 999) (let label "frame0") n', frame: 0 });
   assert.equal(r5.ok, true);
   assert.equal(r5.repr, '999');
   assert.equal(r5.frames[0].locals.n, '30');
-  await c.send('debug.evalReset');
-  const r6 = await c.send('debug.eval', { code: 'n', frame: 0 });
-  assert.equal(r6.repr, '30');
 
-  // Write to outer frame var, mutable container, and module var
-  const r7 = await c.send('debug.eval', { code: '(set caller_v 8) (bag .push 2) (set total 50) bag', frame: 1 });
+  // Independent REPL session on frame 1 coexists with frame 0 at the same stop
+  const r7 = await c.send('debug.eval', { code: '(let label "frame1") (set caller_v 8) (bag .push 2) (set total 50) bag', frame: 1 });
   assert.equal(r7.ok, true);
   assert.equal(r7.repr, '[1 2]');
   assert.equal(r7.frames[1].locals.caller_v, '8');
+  assert.equal((await c.send('debug.eval', { code: 'label', frame: 0 })).repr, '"frame0"');
+  assert.equal((await c.send('debug.eval', { code: 'label', frame: 1 })).repr, '"frame1"');
+
+  // Resetting frame 0 leaves frame 1 intact
+  await c.send('debug.evalReset', { frame: 0 });
+  const r6 = await c.send('debug.eval', { code: 'n', frame: 0 });
+  assert.equal(r6.repr, '30');
+  assert.equal((await c.send('debug.eval', { code: 'label', frame: 1 })).repr, '"frame1"');
 
   // Capture stdout and enforce timeout on infinite loop
   const r8 = await c.send('debug.eval', { code: '($println "peek") 42', frame: 0 });
@@ -203,6 +208,11 @@ test('pseudo-REPL evaluates in child env of paused frame, writes live vars and m
   const r9 = await c.send('debug.eval', { code: '(while true 1)', frame: 0, timeoutMs: 150 });
   assert.equal(r9.ok, false);
   assert.equal(r9.errorKind, 'LimitExceeded');
+
+  // Stepping resets all per-frame REPL sessions
+  await control(c, 'stepOver');
+  await stop(c, paused.seq);
+  assert.equal((await c.send('debug.eval', { code: 'label', frame: 1 })).ok, false);
 
   await control(c, 'continue');
   const finished = await until(() => c.events.find(e => e.kind === 'finished'), 'Missing runtime completion event.');

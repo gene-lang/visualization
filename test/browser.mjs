@@ -184,6 +184,13 @@ test('debugger console evaluates in paused frame, updates locals, and disables i
   await page.locator('#go-live').click();
   await page.waitForFunction(() => !document.querySelector('#repl-input').disabled);
 
+  // Stepping resets REPL session env
+  await page.locator('#stepOver').click();
+  await page.waitForFunction(() => !document.querySelector('#repl-input').disabled && !document.querySelector('#repl-log')?.textContent?.includes('_1 ='));
+  await page.locator('#repl-input').fill('bump');
+  await page.locator('#repl-input').press('Enter');
+  await hasText(page, '#repl-log', 'undefined symbol: bump');
+
   await page.locator('#detach').click();
   await page.locator('#runtime-session').waitFor({ state: 'hidden' });
   assert.deepEqual(f.errors, []);

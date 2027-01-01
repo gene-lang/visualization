@@ -227,7 +227,7 @@ export async function startVisualizer(options = {}) {
         case 'debug.evalReset':
           requireDebug();
           if (!link) throw new Error('No debug session is attached.');
-          return link.evalReset();
+          return link.evalReset(request);
         case 'debug.evalCancel':
           requireDebug();
           if (!link) throw new Error('No debug session is attached.');
