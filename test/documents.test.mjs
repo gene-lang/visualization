@@ -110,8 +110,8 @@ test('editing validates a draft, preserves surroundings, and rejects stale saves
   const doc = await client.send('open', { target });
   const invalid = await client.send('parse', { target, source: '(' });
   assert.equal(invalid.tree, null);
-  assert.match(invalid.diagnostic, /unterminated/);
-  await assert.rejects(client.send('save', { target, source: '(', revision: doc.revision }), /unterminated/);
+  assert.match(invalid.diagnostic, /unterminated|not closed/);
+  await assert.rejects(client.send('save', { target, source: '(', revision: doc.revision }), /unterminated|not closed/);
   const left = nodes(doc.tree).find(n => n.property === 'left');
   const source = `${doc.source.slice(0, left.start)}123${doc.source.slice(left.end)}`;
   const saved = await client.send('save', { target, source, revision: doc.revision });

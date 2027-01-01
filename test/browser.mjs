@@ -114,7 +114,7 @@ test('structured and source edits show diagnostics and save a reviewed revision'
   assert.equal(await readFile(f.data, 'utf8'), dataSource.replace('^left 3', '^left 17'));
   if (!await page.locator('#source-input').isVisible()) await page.locator('#edit-source').click();
   await page.locator('#source-input').fill('(');
-  await hasText(page, '#diagnostic', 'unterminated');
+  await page.waitForFunction(() => /unterminated|not closed/.test(document.querySelector('#diagnostic')?.textContent ?? ''));
   assert.ok(await page.locator('#tree-state').isVisible());
   assert.ok(await page.locator('#save').isDisabled());
   assert.deepEqual(f.errors, []);
@@ -149,5 +149,42 @@ test('the runtime timeline replays observations without sending execution comman
   await page.locator('#detach').click();
   await page.locator('#runtime-session').waitFor({ state: 'hidden' });
   assert.equal(await page.locator('#timeline').isVisible(), false);
+  assert.deepEqual(f.errors, []);
+});
+
+test('debugger console evaluates in paused frame, updates locals, and disables in history mode', { timeout: 35000 }, async t => {
+  const f = await fixture(t);
+  const { page } = f;
+  await f.start({ debug: true });
+  await choose(page, 'app.gene');
+  await page.locator('#runtime-toggle').click();
+  await page.locator('#launch').click();
+  await page.waitForFunction(() => !document.querySelector('#continue').disabled && !document.querySelector('#runtime-session').hidden);
+  await page.locator('#continue').click();
+  await page.waitForFunction(() => document.querySelector('#runtime-status')?.textContent?.toLowerCase().includes('paused') &&
+    document.querySelector('#locals')?.textContent?.includes('3'));
+  assert.equal(await page.locator('#repl-panel').isVisible(), true);
+  await hasText(page, '#repl-scope', 'frame #1 main');
+
+  // Define a variable in REPL child env and read paused local n
+  await page.locator('#repl-input').fill('(let bump 7)');
+  await page.locator('#repl-input').press('Enter');
+  await hasText(page, '#repl-log', '_1 =');
+
+  // Mutate live paused var n and verify Frame locals refreshes immediately
+  await page.locator('#repl-input').fill('(set n (+ n bump))');
+  await page.locator('#repl-input').press('Enter');
+  await hasText(page, '#repl-log', '10');
+  await hasText(page, '#locals', '10');
+
+  // Scrubbing into history disables Console input; Go live re-enables it
+  await page.locator('#history-slider').fill('0');
+  await hasText(page, '#repl-scope', 'History mode is read-only');
+  assert.equal(await page.locator('#repl-input').isDisabled(), true);
+  await page.locator('#go-live').click();
+  await page.waitForFunction(() => !document.querySelector('#repl-input').disabled);
+
+  await page.locator('#detach').click();
+  await page.locator('#runtime-session').waitFor({ state: 'hidden' });
   assert.deepEqual(f.errors, []);
 });

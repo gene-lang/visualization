@@ -62,7 +62,7 @@
             <div class="field"><span id="selected-path-label" class="field-label">PATH</span><code id="selected-path" class="value-box"></code></div>
             <div class="field"><span class="field-label">SOURCE SPELLING</span><pre id="selected-value" class="value-box"></pre></div>
             <div class="field"><span class="field-label">SOURCE SPAN</span><span id="selected-span" class="muted"></span></div>
-            <div class="inspection-actions"><button id="replace-node" class="button small" type="button" hidden>Replace node</button><button id="move-up" class="button small" type="button" hidden>Move earlier</button><button id="move-down" class="button small" type="button" hidden>Move later</button><button id="breakpoint" class="button small" type="button" hidden>Set breakpoint</button></div>
+            <div class="inspection-actions"><button id="replace-node" class="button small" type="button" hidden>Replace node</button><button id="move-up" class="button small" type="button" hidden>Move earlier</button><button id="move-down" class="button small" type="button" hidden>Move later</button><button id="breakpoint" class="button small" type="button" hidden>Set breakpoint</button><button id="eval-selection" class="button small" type="button" hidden>Eval selection</button></div>
           </div>
         </section>
         <section class="panel pins-panel" aria-labelledby="pins-title"><div class="panel-heading"><div class="panel-title"><span class="panel-icon" aria-hidden="true">◇</span><h2 id="pins-title">Pinned paths</h2></div><span id="pin-count" class="badge">0</span></div><div id="pins" class="pins"><p class="side-empty">Pin a path to return to it later.</p></div></section>
@@ -75,6 +75,19 @@
         <div class="runtime-controls" aria-label="Process controls"><button id="pause" type="button" class="button small">Pause run</button><button id="continue" type="button" class="button primary small">Continue</button><button id="stepIn" type="button" class="button small">Step into</button><button id="stepOver" type="button" class="button small">Step over</button><button id="stepOut" type="button" class="button small">Step out</button><form id="delay-form" class="delay-form"><label for="delay">Delay / expression</label><span><input id="delay" type="number" min="0" step="1" value="0" required><span class="muted">ms</span></span><button id="delay-apply" type="submit" class="button small">Apply</button></form></div>
         <div id="timeline" class="timeline"><div class="timeline-title"><div class="panel-title"><h3>Session timeline</h3><span id="timeline-mode" class="badge selection">LIVE</span></div><span id="timeline-info" class="muted"></span></div><label class="sr-only" for="history-slider">Recorded expression cursor</label><input id="history-slider" type="range" min="0" max="0" value="0" disabled><div class="timeline-actions"><button id="history-prev" type="button" class="button small" disabled>Previous</button><button id="history-play" type="button" class="button small" disabled>Play history</button><button id="history-next" type="button" class="button small" disabled>Next</button><button id="go-live" type="button" class="button small" disabled>Go live</button></div></div>
         <div class="runtime-inspection"><section aria-labelledby="stack-title"><h3 id="stack-title">Call stack</h3><div id="frames"></div></section><section aria-labelledby="locals-title"><h3 id="locals-title">Frame locals</h3><div id="locals"></div></section><section aria-labelledby="observation-title"><h3 id="observation-title">Observation</h3><div id="observation"></div></section></div>
+        <section id="repl-panel" class="repl-panel" aria-labelledby="repl-title" hidden>
+          <div class="repl-heading">
+            <div class="panel-title"><h3 id="repl-title">Console</h3><span id="repl-scope" class="badge">PAUSED</span></div>
+            <div class="repl-actions"><button id="repl-clear" type="button" class="button small">Clear</button><button id="repl-reset" type="button" class="button small">Reset env</button></div>
+          </div>
+          <div id="repl-log" class="repl-log" role="log" aria-live="polite" aria-label="REPL output"></div>
+          <form id="repl-form" class="repl-form">
+            <label class="sr-only" for="repl-input">Evaluate Gene expression in paused frame</label>
+            <span id="repl-prompt" class="repl-prompt" aria-hidden="true">gene&gt;</span>
+            <textarea id="repl-input" class="repl-input" rows="2" placeholder="Evaluate Gene in this frame… (Enter runs balanced forms, Shift+Enter newline, :help)" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+            <div class="repl-submit"><button id="repl-run" type="submit" class="button primary small">Run</button><button id="repl-cancel" type="button" class="button danger small" hidden>Stop</button></div>
+          </form>
+        </section>
       </div>
     </section>
   </main>

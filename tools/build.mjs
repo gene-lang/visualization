@@ -18,7 +18,7 @@ run('make', ['-C', gene, 'gene']);
 run(process.env.CC ?? 'cc', [
   '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I', path.join(gene, 'include'),
   path.join(project, 'tools/inspect.c'), path.join(gene, 'build/libgene.a'),
-  '-lsqlite3', '-lpthread', '-lm', '-o', path.join(generated, 'gene-inspect'),
+  '-lsqlite3', '-lcurl', '-lpthread', '-lm', '-o', path.join(generated, 'gene-inspect'),
 ]);
 await build({
   stdin: { contents: 'export * from "d3"', resolveDir: project },

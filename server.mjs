@@ -220,6 +220,19 @@ export async function startVisualizer(options = {}) {
           if (!link) throw new Error('No debug session is attached.');
           link.control(request);
           return {};
+        case 'debug.eval':
+          requireDebug();
+          if (!link) throw new Error('No debug session is attached.');
+          return link.eval(request);
+        case 'debug.evalReset':
+          requireDebug();
+          if (!link) throw new Error('No debug session is attached.');
+          return link.evalReset();
+        case 'debug.evalCancel':
+          requireDebug();
+          if (!link) throw new Error('No debug session is attached.');
+          link.evalCancel();
+          return {};
         default: throw new Error('Unknown operation.');
       }
     }

@@ -1,13 +1,35 @@
 import { $, button, clamp, disable, el, show, text } from './model.js';
 
 const CAPACITY = 400;
+const REPL_HISTORY_MAX = 128;
+const REPL_ENTRIES_MAX = 120;
 const captured = new Set(['enter', 'result', 'stop', 'error']);
 const labels = { enter: 'Entering expression', result: 'Expression result', stop: 'Stopped', error: 'Runtime error' };
 const phaseLabels = { pause: 'Pausing…', continue: 'Continuing…', stepIn: 'Stepping in…', stepOver: 'Stepping over…', stepOut: 'Stepping out…', detach: 'Detaching…' };
 
+function isBalanced(source) {
+  let depth = 0, inString = false, escaped = false, inComment = false;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (inComment) { if (ch === '\n') inComment = false; continue; }
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '#') { inComment = true; continue; }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+  }
+  return !inString && depth <= 0;
+}
+
 export class Runtime {
   constructor(hooks) {
     this.hooks = hooks; this.events = []; this.breakpoints = new Map(); this.early = []; this.cursor = null; this.frame = 0; this.playTimer = null;
+    this.replEntries = []; this.replHistory = []; this.replHistoryIndex = -1; this.replDraft = ''; this.evalPending = false;
     $('runtime-toggle').onclick = () => this.setVisible($('runtime-panel').hidden);
     $('launch').onclick = () => {
       const doc = hooks.context().launchDocument;
@@ -21,11 +43,17 @@ export class Runtime {
       if (Number.isSafeInteger(ms) && ms >= 0) this.control('delay', { ms });
     };
     $('breakpoint').onclick = () => this.breakpoint();
+    $('eval-selection').onclick = () => this.evalSelected();
     $('history-slider').oninput = e => { this.stopPlayback(); this.setIndex(+e.target.value); };
     $('history-prev').onclick = () => { this.stopPlayback(); this.setIndex(this.index() - 1); };
     $('history-next').onclick = () => { this.stopPlayback(); this.setIndex(this.index() + 1); };
     $('history-play').onclick = () => this.play();
     $('go-live').onclick = () => { this.stopPlayback(); this.cursor = null; this.frame = 0; this.changed(true); };
+    $('repl-form').onsubmit = e => { e.preventDefault(); void this.submitRepl(); };
+    $('repl-clear').onclick = () => { this.replEntries = []; this.renderReplLog(); };
+    $('repl-reset').onclick = () => { void this.resetRepl(); };
+    $('repl-cancel').onclick = () => { void this.cancelRepl(); };
+    $('repl-input').onkeydown = e => this.onReplKeydown(e);
   }
   setVisible(visible) {
     show('runtime-panel', visible); $('runtime-toggle').setAttribute('aria-expanded', String(visible));
@@ -60,6 +88,7 @@ export class Runtime {
       if (run?.runId == null) throw new Error('The host did not return a runtime session.');
       this.run = run; this.status = /stopp|paus/i.test(run.status) ? 'paused' : 'running';
       this.seq = -Infinity; this.phase = null; this.truncated = false; this.frame = 0; this.displayed = null; $('delay').value = '0';
+      this.replEntries = []; this.replHistoryIndex = -1; this.evalPending = false; $('repl-input').value = ''; this.renderReplLog();
       if ($('attach-dialog').open) $('attach-dialog').close();
       this.hooks.start(run);
       const early = this.early; this.early = [];
@@ -105,7 +134,7 @@ export class Runtime {
   }
   async control(command, fields = {}) {
     const run = this.run;
-    if (!run || this.controlPending || !this.hooks.context().connected) return false;
+    if (!run || this.controlPending || (this.evalPending && command !== 'detach') || !this.hooks.context().connected) return false;
     const phase = phaseLabels[command] ? { command } : null;
     if (phase) this.phase = phase;
     this.controlPending = command; this.changed();
@@ -130,12 +159,148 @@ export class Runtime {
     this.changed();
   }
   canBreak(doc, node) { return !!(this.run && doc?.tree && node?.parent && Number.isInteger(node.start) && node.end > node.start && node.end <= doc.source.length); }
+  canEvalNow() { return !!(this.run?.canEval && this.hooks.context().connected && this.status === 'paused' && !this.cursor && !this.evalPending && !this.phase && !this.controlPending); }
+  canEvalSelected(doc, node) { return !!(this.canEvalNow() && doc?.source && node && Number.isInteger(node.start) && node.end > node.start && node.end <= doc.source.length); }
+  activeFrameInfo() {
+    const event = this.cursor || this.displayed;
+    const frames = Array.isArray(event?.frames) ? event.frames : [];
+    const index = clamp(this.frame, 0, Math.max(0, frames.length - 1));
+    return { index, frame: frames[index] || null, count: frames.length };
+  }
+  pushReplEntry(entry) {
+    this.replEntries.push(entry);
+    if (this.replEntries.length > REPL_ENTRIES_MAX) this.replEntries.shift();
+    this.renderReplLog();
+  }
+  onReplKeydown(e) {
+    const input = $('repl-input');
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault(); void this.submitRepl(); return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+      const value = input.value;
+      if (value.trim() && (value.trim().startsWith(':') || isBalanced(value))) {
+        e.preventDefault(); void this.submitRepl();
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp' && !e.shiftKey && this.replHistory.length) {
+      const before = input.value.slice(0, input.selectionStart);
+      if (before.includes('\n')) return;
+      e.preventDefault();
+      if (this.replHistoryIndex === -1) this.replDraft = input.value;
+      this.replHistoryIndex = Math.min(this.replHistory.length - 1, this.replHistoryIndex + 1);
+      input.value = this.replHistory[this.replHistory.length - 1 - this.replHistoryIndex];
+      input.selectionStart = input.selectionEnd = input.value.length;
+    } else if (e.key === 'ArrowDown' && !e.shiftKey && this.replHistoryIndex !== -1) {
+      const after = input.value.slice(input.selectionEnd);
+      if (after.includes('\n')) return;
+      e.preventDefault();
+      this.replHistoryIndex--;
+      input.value = this.replHistoryIndex === -1 ? this.replDraft : this.replHistory[this.replHistory.length - 1 - this.replHistoryIndex];
+      input.selectionStart = input.selectionEnd = input.value.length;
+    }
+  }
+  insertLocal(name) {
+    const input = $('repl-input');
+    if (!input || input.disabled) return;
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? input.value.length;
+    const prefix = start > 0 && !/[\s([{]/.test(input.value[start - 1]) ? ' ' : '';
+    input.value = input.value.slice(0, start) + prefix + name + input.value.slice(end);
+    const pos = start + prefix.length + name.length;
+    input.focus(); input.setSelectionRange(pos, pos);
+  }
+  async evalSelected() {
+    const { runDocument, selected } = this.hooks.context();
+    if (!this.canEvalSelected(runDocument, selected)) return;
+    this.setVisible(true);
+    const code = runDocument.source.slice(selected.start, selected.end).trim();
+    if (!code) return;
+    await this.evaluate(code);
+    $('repl-panel').scrollIntoView({ block: 'nearest' });
+  }
+  async submitRepl() {
+    const input = $('repl-input');
+    const code = input.value.trim();
+    if (!code) return;
+    if (this.replHistory.at(-1) !== code) {
+      this.replHistory.push(code);
+      if (this.replHistory.length > REPL_HISTORY_MAX) this.replHistory.shift();
+    }
+    this.replHistoryIndex = -1; this.replDraft = '';
+    if (code === ':clear') { input.value = ''; this.replEntries = []; this.renderReplLog(); return; }
+    if (code === ':reset') { input.value = ''; await this.resetRepl(); return; }
+    if (code === ':help') {
+      input.value = '';
+      this.pushReplEntry({ kind: 'note', text: 'Enter evaluates balanced Gene forms in a child env of the selected paused frame (Shift+Enter for newline, Cmd/Ctrl+Enter to force run, ↑/↓ history). Results bind to _ and _1, _2, …. Writes to paused var locals, module vars, and mutable data are live. Commands: :locals, :reset, :clear, :help.' });
+      return;
+    }
+    if (code === ':locals') {
+      input.value = '';
+      const { index, frame } = this.activeFrameInfo();
+      const entries = Object.entries(frame?.locals || {});
+      const summary = entries.length ? entries.map(([k, v]) => `${k} = ${v}`).join('\n') : '(no recorded locals in this frame)';
+      this.pushReplEntry({ kind: 'note', text: `Frame #${index + 1} ${frame?.name || 'frame'}:\n${summary}` });
+      return;
+    }
+    if (!this.canEvalNow()) return;
+    input.value = '';
+    await this.evaluate(code);
+  }
+  async evaluate(code) {
+    const run = this.run;
+    if (!run || !this.canEvalNow()) return;
+    const { index, frame } = this.activeFrameInfo();
+    const frameLabel = `#${index + 1} ${frame?.name || 'frame'}`;
+    this.evalPending = true; this.render();
+    try {
+      const result = await this.hooks.request('debug.eval', { code, frame: index });
+      if (this.run !== run) return;
+      if (Array.isArray(result?.frames) && this.displayed && !this.cursor) {
+        this.displayed.frames = result.frames;
+        this.lastFrames = undefined;
+      }
+      this.pushReplEntry({ kind: 'eval', code, frameLabel, result });
+    } catch (error) {
+      if (this.run !== run) return;
+      this.pushReplEntry({ kind: 'eval', code, frameLabel, result: { ok: false, errorKind: 'Error', error: error.message, stdout: '' } });
+    } finally {
+      if (this.run === run) {
+        this.evalPending = false;
+        this.render();
+        if (this.canEvalNow()) $('repl-input').focus({ preventScroll: true });
+      }
+    }
+  }
+  async resetRepl() {
+    const run = this.run;
+    if (!run?.canEval || this.evalPending || !this.hooks.context().connected) return;
+    this.evalPending = true; this.render();
+    try {
+      const result = await this.hooks.request('debug.evalReset');
+      if (this.run !== run) return;
+      if (Array.isArray(result?.frames) && this.displayed && !this.cursor) {
+        this.displayed.frames = result.frames;
+        this.lastFrames = undefined;
+      }
+      this.pushReplEntry({ kind: 'note', text: 'REPL child environment and result history (_, _1, …) reset.' });
+    } catch (error) {
+      if (this.run === run) this.hooks.notice(error.message, 'error');
+    } finally {
+      if (this.run === run) { this.evalPending = false; this.render(); }
+    }
+  }
+  async cancelRepl() {
+    if (!this.run || !this.evalPending || !this.hooks.context().connected) return;
+    try { await this.hooks.request('debug.evalCancel'); } catch { /* ignore */ }
+  }
   end(message) {
     const active = !!this.run;
     this.stopPlayback();
     if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
-    this.run = null; this.starting = null; this.controlPending = null; this.phase = null; this.events = []; this.early = []; this.displayed = null; this.cursor = null;
-    this.frame = 0; this.breakpoints.clear(); this.message = message;
+    this.run = null; this.starting = null; this.controlPending = null; this.evalPending = false; this.phase = null; this.events = []; this.early = []; this.displayed = null; this.cursor = null;
+    this.frame = 0; this.breakpoints.clear(); this.replEntries = []; this.renderReplLog(); this.message = message;
     this.lastEvent = this.lastFrames = this.lastFrame = undefined;
     if (active) this.hooks.end(message);
     this.changed();
@@ -165,37 +330,102 @@ export class Runtime {
     return { observed, kind, breakpoints: [...this.breakpoints.values()] };
   }
   changed(reveal = false) { this.render(); this.hooks.paint(reveal); }
+  renderReplLog() {
+    const log = $('repl-log');
+    if (!log) return;
+    if (!this.replEntries.length) {
+      log.replaceChildren(el('p', 'Pause the program to evaluate Gene expressions in the active frame. Definitions stay in a child REPL env; writes to paused var locals, module vars, and mutable data are live.', 'repl-empty'));
+      return;
+    }
+    const nodes = this.replEntries.map(entry => {
+      const box = el('div', null, 'repl-entry');
+      if (entry.kind === 'note') {
+        box.append(el('pre', entry.text, 'repl-note'));
+        return box;
+      }
+      const head = el('div', null, 'repl-entry-head');
+      head.append(el('pre', entry.code, 'repl-code'), el('span', entry.frameLabel, 'repl-meta'));
+      box.append(head);
+      const r = entry.result || {};
+      if (r.stdout) box.append(el('pre', r.stdout, 'repl-stdout'));
+      if (r.ok) {
+        const row = el('div', null, 'repl-result-row');
+        const out = el('pre', null, 'repl-result');
+        if (r.resultVar) out.append(el('span', `${r.resultVar} =`, 'repl-result-var'));
+        if (r.typeName) out.append(el('span', `(${r.typeName})`, 'repl-result-type'));
+        out.append(document.createTextNode(`${r.repr ?? ''}${r.truncated ? ' … [truncated]' : ''}`));
+        const copy = button('Copy', async () => {
+          try { await navigator.clipboard.writeText(r.repr ?? ''); this.hooks.notice('Result copied to clipboard.'); }
+          catch { this.hooks.notice('Could not copy automatically.', 'error'); }
+        }, 'button small');
+        row.append(out, copy);
+        box.append(row);
+        if (r.scopeNote) box.append(el('p', r.scopeNote, 'repl-note'));
+      } else {
+        box.append(el('pre', `${r.errorKind || 'Error'}: ${r.error || 'evaluation failed'}`, 'repl-error'));
+      }
+      return box;
+    });
+    log.replaceChildren(...nodes);
+    log.scrollTop = log.scrollHeight;
+  }
   render() {
     const { connected, canDebug, launchDocument, runDocument, selected } = this.hooks.context();
-    const active = !!this.run, history = !!this.cursor, busy = !!(this.phase || this.controlPending), stopped = this.status === 'paused';
+    const active = !!this.run, history = !!this.cursor, busy = !!(this.phase || this.controlPending || this.evalPending), stopped = this.status === 'paused';
     show('runtime-toggle', canDebug || active); show('runtime-session', active); show('launch', !active); show('attach', !active); show('detach', active);
     disable('launch', !connected || !launchDocument || !!this.starting);
     $('launch').title = launchDocument ? 'Run this saved revision' : 'Open a saved program without pending edits to launch it';
     disable('attach', !connected || !!this.starting); disable('detach', !connected || !!this.controlPending || this.phase?.command === 'detach');
-    const status = active ? (this.phase ? phaseLabels[this.phase.command] : stopped ? 'PAUSED' : 'RUNNING') : this.starting ? 'CONNECTING…' : 'NOT ATTACHED';
-    text('runtime-status', status); $('runtime-status').dataset.tone = active && (stopped || this.phase) || this.starting ? 'warning' : active ? 'success' : '';
+    const status = active ? (this.evalPending ? 'EVALUATING…' : this.phase ? phaseLabels[this.phase.command] : stopped ? 'PAUSED' : 'RUNNING') : this.starting ? 'CONNECTING…' : 'NOT ATTACHED';
+    text('runtime-status', status); $('runtime-status').dataset.tone = active && (stopped || this.phase || this.evalPending) || this.starting ? 'warning' : active ? 'success' : '';
     const coverage = this.run?.coverage;
     const completeCoverage = typeof coverage === 'string' ? coverage : coverage?.description || coverage?.label;
     const contextual = active ? `${this.run.label || `Run ${this.run.runId}`}${this.run.pid != null ? ` · PID ${this.run.pid}` : ''} · ${completeCoverage || (coverage ? 'Observed debugger events only' : 'No coverage or provenance data supplied')}${runDocument ? '' : ' · Running source was not supplied'}` : this.message || 'Launch a saved program or attach to an opted-in process. Opening a document does not run it.';
     text('runtime-banner', contextual); $('runtime-banner').dataset.tone = active && !runDocument ? 'warning' : '';
-    show('breakpoint', active && !!runDocument); disable('breakpoint', !connected || !this.canBreak(runDocument, selected) || !!this.controlPending);
+    show('breakpoint', active && !!runDocument); disable('breakpoint', !connected || !this.canBreak(runDocument, selected) || !!this.controlPending || this.evalPending);
     const marked = this.breakpoints.has(selected?.start); text('breakpoint', marked ? 'Remove breakpoint' : 'Set breakpoint'); $('breakpoint').setAttribute('aria-pressed', String(marked));
+    show('eval-selection', !!(active && this.run?.canEval && runDocument)); disable('eval-selection', !this.canEvalSelected(runDocument, selected));
     if (!active) {
       $('frames').replaceChildren(); $('locals').replaceChildren(); $('observation').replaceChildren(); $('history-slider').max = $('history-slider').value = 0;
+      show('repl-panel', false);
       return;
     }
     disable('pause', !connected || stopped || busy || history);
     for (const id of ['continue', 'stepIn', 'stepOver', 'stepOut']) disable(id, !connected || !stopped || busy || history);
-    disable('delay', !connected || !!this.controlPending); disable('delay-apply', !connected || !!this.controlPending);
+    disable('delay', !connected || !!this.controlPending || this.evalPending); disable('delay-apply', !connected || !!this.controlPending || this.evalPending);
     const event = this.cursor || this.displayed, count = this.events.length, pos = this.index(), latest = this.events.at(-1);
     text('timeline-mode', history ? 'HISTORY' : 'LIVE'); $('timeline-mode').dataset.tone = history ? 'history' : 'success';
     text('timeline-info', count ? `${history ? `#${event.seq ?? pos + 1} / live #${latest.seq ?? count} · ` : `Live #${latest.seq ?? count} · `}${this.truncated ? 'Buffer trimmed · ' : ''}earliest #${this.events[0].seq ?? 1}` : 'Recording starts at attachment');
     $('history-slider').max = Math.max(0, count - 1); if (+$('history-slider').value !== Math.max(0, pos)) $('history-slider').value = Math.max(0, pos);
     $('history-slider').setAttribute('aria-valuetext', history ? `History event ${event.seq ?? pos + 1}` : 'Live');
-    disable('history-slider', !count); disable('history-prev', pos < 1); disable('history-next', !history || pos >= count - 1);
-    disable('history-play', count < 2); disable('go-live', !history);
+    disable('history-slider', !count || this.evalPending); disable('history-prev', pos < 1 || this.evalPending); disable('history-next', !history || pos >= count - 1 || this.evalPending);
+    disable('history-play', count < 2 || this.evalPending); disable('go-live', !history || this.evalPending);
     text('history-play', this.playTimer ? 'Pause playback' : 'Play history');
     this.renderFrames(event, history);
+    this.renderRepl(history, stopped);
+  }
+  renderRepl(history, stopped) {
+    const enabled = !!this.run?.canEval;
+    show('repl-panel', enabled);
+    if (!enabled) return;
+    const { index, frame } = this.activeFrameInfo();
+    const fname = frame?.name || 'frame';
+    const canEval = this.canEvalNow();
+    if (this.evalPending) {
+      text('repl-scope', `Evaluating in #${index + 1} ${fname}…`); $('repl-scope').dataset.tone = 'warning';
+    } else if (history) {
+      text('repl-scope', 'History mode is read-only — Go live while paused to evaluate'); $('repl-scope').dataset.tone = 'history';
+    } else if (!stopped) {
+      text('repl-scope', 'Running — pause execution to evaluate'); $('repl-scope').dataset.tone = '';
+    } else {
+      text('repl-scope', `frame #${index + 1} ${fname} · PAUSED`); $('repl-scope').dataset.tone = 'success';
+    }
+    text('repl-prompt', `${fname}>`);
+    disable('repl-input', !canEval);
+    disable('repl-run', !canEval);
+    disable('repl-reset', !this.hooks.context().connected || this.evalPending);
+    show('repl-cancel', this.evalPending);
+    if (!$('repl-log').childElementCount) this.renderReplLog();
   }
   renderFrames(event, history) {
     const frames = Array.isArray(event?.frames) ? event.frames : [];
@@ -216,7 +446,13 @@ export class Runtime {
     const entries = Object.entries(frames[index]?.locals || {});
     if (entries.length) {
       const list = el('dl', null, 'locals-list');
-      for (const [name, value] of entries) list.append(el('dt', name), el('dd', String(value)));
+      for (const [name, value] of entries) {
+        const dt = el('dt');
+        const insert = button(name, () => this.insertLocal(name), 'local-insert');
+        insert.title = `Insert ${name} into Console`;
+        dt.append(insert);
+        list.append(dt, el('dd', String(value)));
+      }
       locals.replaceChildren(list);
     } else locals.replaceChildren(el('p', frames.length ? 'This frame has no recorded locals.' : 'No locals available.'));
     if (!event) { observation.replaceChildren(el('p', 'Waiting for a debugger observation.')); return; }
